@@ -3,6 +3,10 @@
 -- on databases created from the current schema.sql.
 --
 -- Everything runs in one transaction: if any step fails, nothing is changed.
+--
+-- The event_id column this file adds to registrations is removed again by
+-- make_registrations_bcnf.sql, which enforces the same rule with a trigger so
+-- registrations is in BCNF. Always run that file after this one.
 
 BEGIN;
 

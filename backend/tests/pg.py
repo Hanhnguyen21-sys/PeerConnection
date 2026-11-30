@@ -18,6 +18,7 @@ SETUP_FILES = [
     "add_location_details.sql",
     "add_event_status_and_registrations.sql",
     "add_registration_rules_and_attendance.sql",
+    "make_registrations_bcnf.sql",
 ]
 
 # The bits of Supabase's auth schema that schema.sql and the trigger rely on.

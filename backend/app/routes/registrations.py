@@ -3,7 +3,7 @@
 Rules (API_CONTRACT.md, "Registration rules"), same as mockEventService.js:
 1. Registration is immediate. There is no approval step.
 2. One active registration per user per event. The database also enforces this
-   with the registrations_one_active_per_event index.
+   with the registrations_one_active_per_event trigger.
 3. No overlapping active registrations across events. Registrations on
    cancelled events don't count.
 4. Active registrations never exceed the shift's capacity.
@@ -292,14 +292,14 @@ def register_for_shift(shift_id: int, user_id: UUID = Depends(get_authenticated_
                 # Always a new row: a cancelled registration is never reactivated.
                 cursor.execute(
                     """
-                    INSERT INTO public.registrations (shift_id, event_id, user_id)
-                    VALUES (%s, %s, %s)
+                    INSERT INTO public.registrations (shift_id, user_id)
+                    VALUES (%s, %s)
                     RETURNING registration_id
                     """,
-                    (shift_id, event["event_id"], user_id),
+                    (shift_id, user_id),
                 )
             except psycopg.errors.UniqueViolation as error:
-                # The partial unique indexes back up the rules above. With the locks
+                # The partial unique index and the one-per-event trigger back up the rules above. With the locks
                 # held this shouldn't happen, but it must never become a 500.
                 code = (
                     "registered"

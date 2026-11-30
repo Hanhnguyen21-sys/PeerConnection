@@ -271,9 +271,9 @@ shows `detail` as-is and treats the server's answer as authoritative.
 ## Registration rules (the backend must enforce these inside one transaction)
 
 1. Registration is immediate, with no approval step.
-2. A user can have only one active registration per event. Registrations
-   store their `event_id`, and the unique index
-   `registrations_one_active_per_event` enforces this in the database too.
+2. A user can have only one active registration per event. The
+   `registrations_one_active_per_event` trigger enforces this in the database
+   too (registrations reach their event through their shift).
 3. A user can't hold overlapping active registrations across events. Shifts
    overlap when `new_start < existing_end AND new_end > existing_start` on the
    same date, so back-to-back shifts are allowed. Registrations on cancelled

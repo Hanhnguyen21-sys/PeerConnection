@@ -43,9 +43,10 @@ def slow_clock(monkeypatch):
 def committed_after_cancellation(make, table, event_id):
     """Rows of ``table`` for the event whose transaction committed after the event's cancellation."""
     join = {
-        "registrations": "registrations.event_id = events.event_id",
+        "registrations": "registrations.shift_id IN (SELECT shift_id FROM public.shifts"
+                         " WHERE shifts.event_id = events.event_id)",
         "attendance": "attendance.registration_id IN (SELECT registration_id FROM public.registrations"
-                      " WHERE registrations.event_id = events.event_id)",
+                      " JOIN public.shifts USING (shift_id) WHERE shifts.event_id = events.event_id)",
     }[table]
     return make.one(
         f"""

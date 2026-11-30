@@ -197,12 +197,11 @@ class Factory:
         """Inserts a registration directly, bypassing the API's rules."""
         return self.conn.execute(
             """
-            INSERT INTO public.registrations (shift_id, event_id, user_id, status, cancelled_at)
-            SELECT shift_id, event_id, %s, %s, CASE WHEN %s = 'cancelled' THEN now() END
-            FROM public.shifts WHERE shift_id = %s
+            INSERT INTO public.registrations (shift_id, user_id, status, cancelled_at)
+            VALUES (%s, %s, %s, CASE WHEN %s = 'cancelled' THEN now() END)
             RETURNING registration_id
             """,
-            (user_id, status, status, shift_id),
+            (shift_id, user_id, status, status),
         ).fetchone()["registration_id"]
 
     def cancel_event(self, event_id):

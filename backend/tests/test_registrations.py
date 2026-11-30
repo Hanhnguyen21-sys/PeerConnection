@@ -59,15 +59,17 @@ class TestRegister:
         }
         datetime.fromisoformat(body["created_at"])  # a real ISO timestamp
 
-    def test_stores_the_shifts_event_on_the_registration(self, api, make):
+    def test_stores_the_registration_and_reaches_the_event_through_the_shift(self, api, make):
         educator = make.user()
         event = make.event()
         shift = make.shift(event)
 
-        registration_id = api.register(educator, shift).json()["registration_id"]
+        response = api.register(educator, shift).json()
+        registration_id = response["registration_id"]
+        assert response["event"]["event_id"] == event
 
         row = make.one("SELECT * FROM public.registrations WHERE registration_id = %s", (registration_id,))
-        assert row["event_id"] == event
+        assert "event_id" not in row
         assert row["shift_id"] == shift
         assert row["user_id"] == educator
         assert row["status"] == "active"
@@ -423,31 +425,69 @@ class TestDatabaseRules:
         with pytest.raises(psycopg.errors.UniqueViolation):
             make.registration(educator, shift)
 
-    def test_event_id_must_match_the_shift(self, make):
-        shift = make.shift(make.event())
-        other_event = make.event()
-        with pytest.raises(psycopg.errors.ForeignKeyViolation):
+    def test_one_per_event_error_names_the_rule(self, make):
+        educator, event = make.user(), make.event()
+        make.registration(educator, make.shift(event, start="08:00", end="09:00"))
+        with pytest.raises(psycopg.errors.UniqueViolation) as error:
+            make.registration(educator, make.shift(event, start="13:00", end="14:00"))
+        assert error.value.diag.constraint_name == "registrations_one_active_per_event"
+
+    def test_reactivating_a_cancelled_row_counts_toward_one_per_event(self, make):
+        educator, event = make.user(), make.event()
+        cancelled = make.registration(educator, make.shift(event, start="08:00", end="09:00"), status="cancelled")
+        make.registration(educator, make.shift(event, start="13:00", end="14:00"))
+        with pytest.raises(psycopg.errors.UniqueViolation):
             make.one(
-                "INSERT INTO public.registrations (shift_id, event_id, user_id) VALUES (%s, %s, %s)",
-                (shift, other_event, make.user()),
+                """
+                UPDATE public.registrations SET status = 'active', cancelled_at = NULL
+                WHERE registration_id = %s RETURNING registration_id
+                """,
+                (cancelled,),
             )
 
-    def test_event_id_is_required(self, make):
-        with pytest.raises(psycopg.errors.NotNullViolation):
+    def test_moving_to_another_shift_of_the_same_event_counts(self, make):
+        educator, event = make.user(), make.event()
+        first = make.shift(event, start="08:00", end="09:00")
+        second = make.shift(event, start="13:00", end="14:00")
+        make.registration(educator, first)
+        other = make.registration(make.user(), second)
+        with pytest.raises(psycopg.errors.UniqueViolation):
             make.one(
-                "INSERT INTO public.registrations (shift_id, user_id) VALUES (%s, %s)",
-                (make.shift(), make.user()),
+                "UPDATE public.registrations SET user_id = %s WHERE registration_id = %s RETURNING registration_id",
+                (educator, other),
             )
+
+    def test_same_person_in_different_events_is_fine(self, make):
+        educator = make.user()
+        make.registration(educator, make.shift(make.event(), start="08:00", end="09:00"))
+        make.registration(educator, make.shift(make.event(), start="13:00", end="14:00"))
+
+    def test_a_shift_cant_move_to_another_event(self, make):
+        shift = make.shift(make.event())
+        with pytest.raises(psycopg.errors.CheckViolation):
+            make.one(
+                "UPDATE public.shifts SET event_id = %s WHERE shift_id = %s RETURNING shift_id",
+                (make.event(), shift),
+            )
+
+    def test_registrations_have_no_event_id_column(self, make):
+        """BCNF: the event comes from the shift, so it isn't stored twice."""
+        assert make.one(
+            """
+            SELECT COUNT(*)::int AS n FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'registrations' AND column_name = 'event_id'
+            """
+        )["n"] == 0
 
     def test_active_rows_have_no_cancellation_time(self, make):
         shift = make.shift()
         with pytest.raises(psycopg.errors.CheckViolation):
             make.one(
                 """
-                INSERT INTO public.registrations (shift_id, event_id, user_id, status, cancelled_at)
-                SELECT shift_id, event_id, %s, 'active', now() FROM public.shifts WHERE shift_id = %s
+                INSERT INTO public.registrations (shift_id, user_id, status, cancelled_at)
+                VALUES (%s, %s, 'active', now())
                 """,
-                (make.user(), shift),
+                (shift, make.user()),
             )
 
     def test_unknown_status_is_rejected(self, make):

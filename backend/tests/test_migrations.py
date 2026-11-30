@@ -7,6 +7,9 @@ Supabase databases created before each migration existed:
 - schema_v2_before_registration_rules.sql: adds registrations without
   event_id/cancelled_at, and no attendance table
   (before add_registration_rules_and_attendance.sql)
+
+An upgrade runs add_registration_rules_and_attendance.sql and then
+make_registrations_bcnf.sql, which takes event_id back out of registrations.
 """
 import json
 import subprocess
@@ -18,6 +21,7 @@ import pytest
 from pg import DATABASE_DIR, SETUP_FILES, TESTS_DIR, connect, create_database, run_sql_file
 
 MIGRATION = DATABASE_DIR / "add_registration_rules_and_attendance.sql"
+BCNF_MIGRATION = DATABASE_DIR / "make_registrations_bcnf.sql"
 LEGACY_V1 = TESTS_DIR / "sql" / "schema_v1_before_event_status.sql"
 LEGACY_V2 = TESTS_DIR / "sql" / "schema_v2_before_registration_rules.sql"
 UPGRADE_FILES = ["create_user_trigger.sql", "add_location_details.sql", "add_event_status_and_registrations.sql"]
@@ -56,12 +60,21 @@ def catalog(conn, tables=TABLES):
         """,
         (tables,),
     ).fetchall()
+    triggers = conn.execute(
+        """
+        SELECT tgrelid::regclass::text AS table_name, tgname, pg_get_triggerdef(oid) AS definition
+        FROM pg_trigger
+        WHERE NOT tgisinternal AND tgrelid::regclass::text = ANY(%s)
+        """,
+        ([f"public.{table}" for table in tables] + list(tables),),
+    ).fetchall()
     as_set = lambda rows: {tuple(sorted(row.items())) for row in rows}  # noqa: E731
     return {
         "columns": as_set(columns),
         "constraints": as_set(constraints),
         "indexes": as_set(indexes),
         "row_level_security": as_set(security),
+        "triggers": as_set(triggers),
     }
 
 
@@ -129,8 +142,10 @@ def build_legacy(cluster, name, schema_file, seed=True):
 
 def test_fresh_install_has_the_new_columns_and_tables(fresh_catalog):
     columns = {(dict(row)["table_name"], dict(row)["column_name"]) for row in fresh_catalog["columns"]}
-    assert ("registrations", "event_id") in columns
-    assert ("registrations", "cancelled_at") in columns
+    # BCNF: the event is reached through the shift, not copied into registrations.
+    assert {column for table, column in columns if table == "registrations"} == {
+        "registration_id", "shift_id", "user_id", "status", "created_at", "cancelled_at",
+    }
     assert {column for table, column in columns if table == "attendance"} == {
         "attendance_id", "registration_id", "participation_status", "credited_minutes",
     }
@@ -153,24 +168,24 @@ def test_upgraded_database_matches_a_fresh_install(database, fresh_catalog, lega
     with connect(database, name) as conn:
         for _ in range(3):  # safe to run more than once
             run_sql_file(conn, MIGRATION)
+            run_sql_file(conn, BCNF_MIGRATION)
         assert_same_schema(catalog(conn), fresh_catalog)
 
 
-def test_upgrade_fills_in_event_ids_and_keeps_history(database):
+def test_upgrade_keeps_history_and_enforces_the_rules(database):
     seeded = build_legacy(database, "upgrade_backfill", LEGACY_V2)
     with connect(database, "upgrade_backfill") as conn:
         run_sql_file(conn, MIGRATION)
+        run_sql_file(conn, BCNF_MIGRATION)
         rows = conn.execute(
             """
-            SELECT registrations.shift_id, registrations.event_id, registrations.status,
-                   registrations.cancelled_at, shifts.event_id AS shift_event_id
-            FROM public.registrations JOIN public.shifts USING (shift_id)
+            SELECT shift_id, status, cancelled_at
+            FROM public.registrations
             ORDER BY registration_id
             """
         ).fetchall()
 
-        assert len(rows) == 3
-        assert all(row["event_id"] == row["shift_event_id"] for row in rows)
+        assert [row["shift_id"] for row in rows] == [seeded["shifts"][0], seeded["shifts"][1], seeded["shifts"][2]]
         assert [row["status"] for row in rows] == ["active", "cancelled", "active"]
         # Old cancellations have no recorded time; that's allowed.
         assert all(row["cancelled_at"] is None for row in rows)
@@ -179,10 +194,10 @@ def test_upgrade_fills_in_event_ids_and_keeps_history(database):
         with pytest.raises(psycopg.errors.UniqueViolation):
             conn.execute(
                 """
-                INSERT INTO public.registrations (shift_id, event_id, user_id)
-                VALUES (%s, %s, %s)
+                INSERT INTO public.registrations (shift_id, user_id)
+                VALUES (%s, %s)
                 """,
-                (seeded["shifts"][1], seeded["events"][0], seeded["educator"]),
+                (seeded["shifts"][1], seeded["educator"]),
             )
 
 
@@ -225,8 +240,9 @@ def run_psql(cluster, dbname, path):
 def test_psql_upgrade_matches_a_fresh_install(database, fresh_catalog):
     build_legacy(database, "upgrade_psql", LEGACY_V2)
     for _ in range(2):
-        result = run_psql(database, "upgrade_psql", MIGRATION)
-        assert result.returncode == 0 and "ERROR" not in result.stderr, result.stderr
+        for migration in (MIGRATION, BCNF_MIGRATION):
+            result = run_psql(database, "upgrade_psql", migration)
+            assert result.returncode == 0 and "ERROR" not in result.stderr, result.stderr
     with connect(database, "upgrade_psql") as conn:
         assert_same_schema(catalog(conn), fresh_catalog)
 
