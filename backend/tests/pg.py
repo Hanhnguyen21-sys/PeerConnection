@@ -21,13 +21,27 @@ SETUP_FILES = [
     "make_registrations_bcnf.sql",
 ]
 
-# The bits of Supabase's auth schema that schema.sql and the trigger rely on.
+# The bits of Supabase's auth schema that schema.sql, the trigger and seed.sql
+# rely on. The column types match hosted Supabase Auth.
 SUPABASE_AUTH_STUB = """
 CREATE SCHEMA IF NOT EXISTS auth;
 CREATE TABLE IF NOT EXISTS auth.users (
     id UUID PRIMARY KEY,
-    email TEXT,
-    raw_user_meta_data JSONB
+    email VARCHAR(255),
+    raw_user_meta_data JSONB,
+    -- Only seed.sql fills these in.
+    instance_id UUID,
+    aud VARCHAR(255),
+    role VARCHAR(255),
+    encrypted_password VARCHAR(255),
+    email_confirmed_at TIMESTAMPTZ,
+    raw_app_meta_data JSONB,
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ,
+    confirmation_token VARCHAR(255),
+    recovery_token VARCHAR(255),
+    email_change_token_new VARCHAR(255),
+    email_change VARCHAR(255)
 );
 """
 
